@@ -1,0 +1,15 @@
+[general]
+contrib=contrib-body-requires-signed-off-by
+
+[title-max-length]
+line-length=72
+
+[title-min-length]
+min-length=5
+
+[title-match-regex]
+# Starts with a capital letter, e.g. "Bind Claude tabs to their conversation".
+regex=^[A-Z]
+
+[body-max-line-length]
+line-length=72
