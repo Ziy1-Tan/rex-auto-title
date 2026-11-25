@@ -124,7 +124,8 @@ end
 -- Absolute paths and URLs are dropped: they eat the width and the folder is
 -- already in the name.
 function M.topic(s)
-  s = tostring(s or "")
+  -- A tab name shows 50 columns; capping the input keeps patterns off huge text.
+  s = tostring(s or ""):sub(1, 4096)
   -- Claude Code wraps a slash command in markup; its name and arguments say
   -- what was run.
   local command = s:match("<command%-name>%s*/?([^<%s]+)%s*</command%-name>")
@@ -383,11 +384,15 @@ local function follow(path, absorb)
     local data = st.rest .. (f:read(size - st.offset) or "")
     st.offset = size
     local last = 1
-    for line, after in data:gmatch("([^\n]*)\n()") do
-      absorb(st.state, line)
-      last = after
+    local from = 1
+    while true do
+      -- Plain find: Lua patterns fail on lines over about a megabyte.
+      local at = data:find("\n", from, true)
+      if not at then break end
+      absorb(st.state, data:sub(from, at - 1))
+      from = at + 1
     end
-    st.rest = data:sub(last)
+    st.rest = data:sub(from)
   end
   f:close()
   return st.state
@@ -803,8 +808,13 @@ function M.plan(tabs, ps, now, state, sources)
     if not open[block_id] then release(block_id) end
   end
 
+  -- Every bound chat is owned, including those whose tab was not readable this
+  -- pass: a missed read is not evidence the chat is free.
+  local claimed = {}
+  for _, b in pairs(state.bound) do claimed[b.key] = true end
+
   for _, g in pairs(groups) do
-    local claimed, unbound, oldest = {}, {}, now
+    local unbound, oldest = {}, now
     for _, e in ipairs(g.panes) do
       if e.pane.key then claimed[e.pane.key] = true else unbound[#unbound + 1] = e.pane end
       oldest = math.min(oldest, e.pane.start)

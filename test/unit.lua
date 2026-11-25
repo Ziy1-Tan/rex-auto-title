@@ -190,6 +190,19 @@ plan(1003, st, other)
 check("focus on another pane of the tab: the agent pane keeps its conversation",
   seen(plan(1006, st, split)), { { "kept", "g - split pane" } })
 
+-- A tab whose process can't be read this pass still owns its chat, so the
+-- next pi in the folder can't take it.
+st = {}
+convo("pi", "/w/p", "p-x", 100, "x chat")
+plan(200, st, tab("A", 11, "pi", "/w/p", nil, 100))
+for _, c in ipairs(world["pi\0/w/p"]) do if c.key == "p-x" then c.t = 500 end end
+convo("pi", "/w/p", "p-y", 490, "y chat")
+local blind_a = { window_id = "window:A", block_id = "block:A" }
+check("unreadable tab keeps its chat; the next pi takes its own, not the one owned by the unreadable tab",
+  seen(plan(600, st, blind_a, tab("B", 12, "pi", "/w/p", nil, 480))),
+  { { "-", "nil" }, { "started", "p - y chat" } })
+check("unreadable tab still bound to its own chat afterwards", st.bound["block:A"].key, "p-x")
+
 check("a shell is named after its folder; a tab without a terminal is left alone",
   seen(plan(1000, {}, tab("K", 71, "zsh", "/w/f"), { window_id = "window:L", block_id = "block:L" })),
   { { "-", "f" }, { "-", "nil" } })
@@ -286,6 +299,14 @@ check("claude: a half-written line is waited for", M.claude_topic(claude), "my n
 write(claude, json({ type = "ai-title", aiTitle = "rewritten" }))
 check("claude: a file that was rewritten is read again", M.claude_topic(claude), "rewritten")
 check("claude: no file, no topic", M.claude_topic(T .. "/none.jsonl"), nil)
+-- A transcript can hold a megabyte-long line; reading it must not fail.
+local huge = T .. "/huge.jsonl"
+write(huge, json({ type = "ai-title", aiTitle = "before the big line" })
+  .. json({ type = "user", origin = { kind = "human" }, message = { content = string.rep("x", 1100000) } })
+  .. json({ type = "custom-title", customTitle = "after the big line" }))
+check("a megabyte line does not stop the lines after it", M.claude_topic(huge), "after the big line")
+check("a megabyte prompt is capped, not a pattern error",
+  M.topic(string.rep("y", 1100000)):sub(1, 3), "yyy")
 
 local pi = T .. "/pi.jsonl"
 write(pi, json({ type = "session", cwd = "/w" })
