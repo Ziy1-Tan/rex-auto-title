@@ -1,13 +1,5 @@
--- rex-auto-title: name each Rex tab after what it is doing.
---
---   rex do auto_title.lua --all                 watch every session and rename tabs
---   rex do auto_title.lua --all mode=once       rename once and exit
---   rex do auto_title.lua --all mode=dry_run    print what each tab would be named
---
--- A tab is named "<directory> - <branch> - <conversation>": the folder its
--- focused pane is in, the git branch when it is not the default one, and the
--- name of the Codex, Claude Code, or pi conversation running there. A tab you
--- rename yourself is left alone; clear its name to hand it back.
+-- rex-auto-title: name tabs "<dir> - <branch> - <conversation>".
+--   rex do auto_title.lua --all [mode=once|dry_run]
 
 local M = {}
 M.VERSION = "0.1.0"
@@ -16,20 +8,19 @@ local TERMINAL = "com.superlogical.terminal"
 M.MAX_WIDTH = 50   -- columns a whole name may take
 M.DIR_MAX = 20     -- columns the directory keeps when a name is too long
 M.BRANCH_MAX = 12  -- columns a branch keeps before it is shortened
-local CONVENTIONAL_TRUNKS = { main = true, master = true, trunk = true }
+local TRUNKS = { main = true, master = true, trunk = true }
 local UUID = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
 
 local args = (rex and rex.args) or {}
-local HOME = os.getenv("HOME") or ""
-M.HOME = HOME
 
 local function list(t) return type(t) == "table" and t or {} end
-
-local function basename(path)
-  return tostring(path or ""):match("([^/]+)/*$") or ""
-end
-
 local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function basename(path) return tostring(path or ""):match("([^/]+)/*$") or "" end
+local function words(text)
+  local out = {}
+  for w in tostring(text or ""):gmatch("%S+") do out[#out + 1] = w end
+  return out
+end
 
 local function lines(text)
   local out = {}
@@ -113,8 +104,7 @@ local function sanitize(s)
   s = s:gsub("\239\187\191", "")
   s = s:gsub("[%z\1-\31\127]", " ")
   s = s:gsub("\194\160", " "):gsub("\227\128\128", " ")
-  s = s:gsub("%s+", " ")
-  return trim(s)
+  return trim((s:gsub("%s+", " ")))
 end
 
 local function is_location(word)
@@ -130,59 +120,49 @@ function M.topic(s)
   -- what was run.
   local command = s:match("<command%-name>%s*/?([^<%s]+)%s*</command%-name>")
   if command then
-    local cargs = s:match("<command%-args>(.-)</command%-args>")
-    cargs = cargs and trim((cargs:match("^%s*([^\n]*)")))
-    return sanitize(command .. ((cargs and cargs ~= "") and (" " .. cargs) or ""))
+    local cargs = trim((s:match("<command%-args>(.-)</command%-args>") or ""):match("^([^\n]*)"))
+    return sanitize(command .. (cargs ~= "" and " " .. cargs or ""))
   end
-  s = s:gsub("<([%a][%w%-]*)[^>]*>.-</%1>", " ")
+  -- A message that is only a paste takes its first line; the closing tag may
+  -- be cut by the cap above.
+  local pasted = s
+  s = s:gsub("<([%a][%w%-_]*)[^>]*>.-</%1>", " "):gsub("<pasted_content[^>]*>.*$", " ")
   local first = ""
   for line in s:gmatch("[^\r\n]+") do
     if trim(line) ~= "" then first = line break end
   end
-  first = sanitize(first)
-  local words, path = {}, nil
-  for word in first:gmatch("%S+") do
-    if is_location(word) then
-      path = path or word
-    else
-      words[#words + 1] = word
-    end
+  if trim(first) == "" then
+    first = (pasted:gsub("</?pasted_content[^>]*>", "\n"):match("^%s*([^\r\n]*)") or "")
   end
-  local out = table.concat(words, " ")
-  out = out:gsub("^[%s%-:,;]+", ""):gsub("[%s%-:,;]+$", "")
-  if out == "" and path then
-    out = basename((path:gsub("[%?#].*$", "")))
+  local kept, path = {}, nil
+  for _, word in ipairs(words(sanitize(first))) do
+    if is_location(word) then path = path or word else kept[#kept + 1] = word end
   end
+  local out = table.concat(kept, " "):gsub("^[%s%-:,;]+", ""):gsub("[%s%-:,;]+$", "")
+  if out == "" and path then out = basename((path:gsub("[%?#].*$", ""))) end
   -- " - " separates the parts of a name, so a topic keeps at most one in a row.
-  local before
-  repeat
-    before = out
-    out = out:gsub(" %- %- ", " - ")
-  until out == before
+  while out:find(" %- %- ") do out = out:gsub(" %- %- ", " - ") end
   return out
 end
 
 -- The topic tells tabs apart best, so the directory is shortened first, then
 -- the branch dropped, and only then the topic cut.
 local function compose(dir, branch, topic)
-  local max = M.MAX_WIDTH
-  local function join(d, b, t)
+  local function join(...)
     local parts = {}
-    for _, p in ipairs({ d or "", b or "", t or "" }) do
-      if p ~= "" then parts[#parts + 1] = p end
+    for i = 1, select("#", ...) do
+      local p = select(i, ...)
+      if p and p ~= "" then parts[#parts + 1] = p end
     end
     return table.concat(parts, " - ")
   end
   local name = join(dir, branch, topic)
-  if width(name) <= max then return name end
-  local short_dir = dir and cut(dir, M.DIR_MAX)
-  name = join(short_dir, branch, topic)
-  if width(name) <= max then return name end
-  if topic and topic ~= "" then
-    name = join(short_dir, nil, topic)
-    if width(name) <= max then return name end
-  end
-  return cut(name, max)
+  if width(name) <= M.MAX_WIDTH then return name end
+  local short = dir and cut(dir, M.DIR_MAX)
+  name = join(short, branch, topic)
+  if width(name) <= M.MAX_WIDTH then return name end
+  if topic and topic ~= "" and width(join(short, nil, topic)) <= M.MAX_WIDTH then return join(short, nil, topic) end
+  return cut(name, M.MAX_WIDTH)
 end
 
 local function resolve(base, path)
@@ -193,13 +173,11 @@ end
 local function git(dir)
   dir = tostring(dir or ""):gsub("/+$", "")
   while dir ~= "" do
-    local gitdir
-    local head = read_file(dir .. "/.git/HEAD")
+    local gitdir, head = nil, read_file(dir .. "/.git/HEAD")
     if head then
       gitdir = dir .. "/.git"
     else
-      local link = read_file(dir .. "/.git")
-      local target = link and link:match("^gitdir:%s*(.-)%s*$")
+      local target = (read_file(dir .. "/.git") or ""):match("^gitdir:%s*(.-)%s*$")
       if target then
         gitdir = resolve(dir, target)
         head = read_file(gitdir .. "/HEAD")
@@ -208,16 +186,14 @@ local function git(dir)
     if gitdir and head then
       local common = trim(read_file(gitdir .. "/commondir") or "")
       common = common ~= "" and resolve(gitdir, common) or gitdir
-      local info = { root = dir, common = common }
+      local info = { common = common }
       local ref = head:match("^ref:%s*refs/heads/(.-)%s*$")
       if ref then
         info.branch = ref
       else
-        local hash = head:match("^(%x+)")
-        if hash then info.detached = hash:sub(1, 7) end
+        info.detached = head:match("^(%x+)"):sub(1, 7)
       end
-      local origin = read_file(common .. "/refs/remotes/origin/HEAD")
-      info.default = origin and origin:match("refs/remotes/origin/(.-)%s*$") or nil
+      info.default = (read_file(common .. "/refs/remotes/origin/HEAD") or ""):match("refs/remotes/origin/(.-)%s*$")
       return info
     end
     dir = dir:match("^(.*)/[^/]*$") or ""
@@ -235,8 +211,7 @@ local function cut_at_separator(value, max)
     w = w + c[2]
   end
   local s = table.concat(head)
-  local next_char = value:sub(#s + 1, #s + 1)
-  if not next_char:match(SEPS) then
+  if not value:sub(#s + 1, #s + 1):match(SEPS) then
     local at = s:match("^.*()" .. SEPS)
     if at and at > 1 then s = s:sub(1, at - 1) end
   end
@@ -246,29 +221,25 @@ end
 -- A long branch keeps what identifies it: an issue key such as MC-13675, or
 -- the part after the last slash, cut at a word.
 local function shorten_branch(branch)
-  local max = M.BRANCH_MAX
   branch = tostring(branch or ""):gsub("^" .. SEPS .. "+", ""):gsub(SEPS .. "+$", "")
-  if branch == "" then return "" end
-  if width(branch) <= max then return branch end
+  if branch == "" or width(branch) <= M.BRANCH_MAX then return branch end
   local from = 1
   while true do
     local s, e, letters, digits = branch:find("(%a+)%-(%d+)", from)
     if not s then break end
-    local before = s > 1 and branch:sub(s - 1, s - 1) or ""
-    local after = branch:sub(e + 1, e + 1)
     -- Two to six letters and two to six digits, standing as a word.
     if #letters >= 2 and #letters <= 6 and #digits >= 2 and #digits <= 6
-      and not before:match("%a") and not after:match("%w") then
+      and not branch:sub(s - 1, s - 1):match("%a") and not branch:sub(e + 1, e + 1):match("%w") then
       return (letters .. "-" .. digits):upper()
     end
     from = e + 1
   end
   local last = branch:match("/([^/]+)$")
-  if last then return cut_at_separator(last, max) end
-  local short = cut_at_separator(branch, max)
+  if last then return cut_at_separator(last, M.BRANCH_MAX) end
+  local short = cut_at_separator(branch, M.BRANCH_MAX)
   local first = branch:match("^([^%-_./ ]+)" .. SEPS)
   if first and short == first then
-    return cut_at_separator((branch:sub(#first + 1):gsub("^" .. SEPS .. "+", "")), max)
+    return cut_at_separator((branch:sub(#first + 1):gsub("^" .. SEPS .. "+", "")), M.BRANCH_MAX)
   end
   return short
 end
@@ -281,11 +252,10 @@ local function branch_label(info, dir_name)
   local branch = info.branch
   if not branch or branch == "" then return nil end
   if info.default and branch == info.default then return nil end
-  if not info.default and CONVENTIONAL_TRUNKS[branch] then return nil end
-  if dir_name and branch == dir_name then return nil end
+  if not info.default and TRUNKS[branch] then return nil end
+  if branch == dir_name then return nil end
   local short = shorten_branch(branch)
-  if short == "" then return nil end
-  return short
+  return short ~= "" and short or nil
 end
 
 local function parse_etime(text)
@@ -303,12 +273,6 @@ function M.parse_ps(text)
     local pid, etime, command = line:match("^%s*(%d+)%s+(%S+)%s*(.*)$")
     if pid then out[tonumber(pid)] = { age = parse_etime(etime), args = command } end
   end
-  return out
-end
-
-local function split_words(text)
-  local out = {}
-  for word in (text or ""):gmatch("%S+") do out[#out + 1] = word end
   return out
 end
 
@@ -331,12 +295,13 @@ local function agent_of(name, argv)
 end
 
 local function chain_of(proc)
-  local out, seen, candidates = {}, {}, {}
+  local out, seen = {}, {}
   if type(proc) ~= "table" then return out end
-  if proc.foreground then candidates[#candidates + 1] = proc.foreground end
-  for _, p in ipairs(list(proc.ancestors)) do candidates[#candidates + 1] = p end
-  for _, p in ipairs(candidates) do
-    if p.pid and not seen[p.pid] and p.name ~= "login" then
+  local all = {}
+  for _, p in ipairs(list(proc.ancestors)) do all[#all + 1] = p end
+  table.insert(all, 1, proc.foreground)
+  for _, p in ipairs(all) do
+    if p and p.pid and not seen[p.pid] and p.name ~= "login" then
       seen[p.pid] = true
       out[#out + 1] = p
     end
@@ -349,17 +314,15 @@ end
 local function argv_session(app, argv)
   argv = list(argv)
   for i = 1, #argv do
-    local a, b = argv[i], argv[i + 1]
-    if app == "codex" and a == "resume" and b and b:match("^" .. UUID .. "$") then return b end
+    local a, b = argv[i], argv[i + 1] or ""
+    if app == "codex" and a == "resume" and b:match("^" .. UUID .. "$") then return b end
     if app == "claude" then
-      if (a == "--resume" or a == "-r" or a == "--session-id") and b and b:match("^" .. UUID .. "$") then
-        return b
-      end
+      if (a == "--resume" or a == "-r" or a == "--session-id") and b:match("^" .. UUID .. "$") then return b end
       local id = a:match("^%-%-resume=(" .. UUID .. ")$") or a:match("^%-%-session%-id=(" .. UUID .. ")$")
       if id then return id end
     end
     if app == "pi" then
-      if (a == "--session" or a == "--session-id") and b and not b:match("^%-") then return b end
+      if (a == "--session" or a == "--session-id") and b ~= "" and not b:match("^%-") then return b end
       local v = a:match("^%-%-session=(.+)$") or a:match("^%-%-session%-id=(.+)$")
       if v then return v end
     end
@@ -383,10 +346,9 @@ local function follow(path, absorb)
     f:seek("set", st.offset)
     local data = st.rest .. (f:read(size - st.offset) or "")
     st.offset = size
-    local last = 1
-    local from = 1
+    local last, from = 1, 1
+    -- Plain find: Lua patterns fail on lines over about a megabyte.
     while true do
-      -- Plain find: Lua patterns fail on lines over about a megabyte.
       local at = data:find("\n", from, true)
       if not at then break end
       absorb(st.state, data:sub(from, at - 1))
@@ -411,19 +373,22 @@ local function content_text(content)
   return table.concat(out, "\n")
 end
 
+local function opening(st, text)
+  if st.opening then return end
+  text = text and M.topic(text)
+  if text and text ~= "" then st.opening = text end
+end
+
 -- A name the user gave (/rename, custom-title) beats one Claude generated (ai-title).
 local function claude_absorb(st, line)
-  if line:find('"custom-title"', 1, true) then
+  if line:find('"custom-title"', 1, true) or line:find('"ai-title"', 1, true) then
     local e = decode(line)
-    if e and e.type == "custom-title" and e.customTitle and e.customTitle ~= "" then st.custom = e.customTitle end
-  elseif line:find('"ai-title"', 1, true) then
-    local e = decode(line)
-    if e and e.type == "ai-title" and e.aiTitle and e.aiTitle ~= "" then st.ai = e.aiTitle end
-  elseif not st.opening and line:find('"human"', 1, true) then
+    if e and e.type == "custom-title" and e.customTitle ~= "" then st.custom = e.customTitle
+    elseif e and e.type == "ai-title" and e.aiTitle ~= "" then st.ai = e.aiTitle end
+  elseif line:find('"human"', 1, true) then
     local e = decode(line)
     if e and e.type == "user" and type(e.origin) == "table" and e.origin.kind == "human" then
-      local text = M.topic(content_text(e.message and e.message.content))
-      if text ~= "" then st.opening = text end
+      opening(st, content_text(e.message and e.message.content))
     end
   end
 end
@@ -433,50 +398,44 @@ local function pi_absorb(st, line)
   if line:find('"session_info"', 1, true) then
     local e = decode(line)
     if e and e.type == "session_info" then st.name = trim(e.name) end
-  elseif not st.opening and line:find('"user"', 1, true) then
+  elseif line:find('"user"', 1, true) then
     local e = decode(line)
     if e and e.type == "message" and type(e.message) == "table" and e.message.role == "user" then
-      local text = M.topic(content_text(e.message.content))
-      if text ~= "" then st.opening = text end
+      opening(st, content_text(e.message.content))
     end
   end
 end
 
 -- Codex 0.149 moved the prompt from user_message to a UserMessage item.
-function M.codex_absorb(st, line)
-  if st.opening then return end
-  if line:find('"user_message"', 1, true) or line:find('"UserMessage"', 1, true) then
-    local e = decode(line)
-    local p = e and e.type == "event_msg" and e.payload
-    if type(p) == "table" then
-      local text
-      if p.type == "user_message" then text = p.message
-      elseif p.type == "item_completed" and type(p.item) == "table" and p.item.type == "UserMessage" then
-        text = content_text(p.item.content)
-      end
-      text = text and M.topic(text)
-      if text and text ~= "" then st.opening = text end
+local function codex_absorb(st, line)
+  if st.opening or not (line:find('"user_message"', 1, true) or line:find('"UserMessage"', 1, true)) then return end
+  local e = decode(line)
+  local p = e and e.type == "event_msg" and e.payload
+  if type(p) == "table" then
+    if p.type == "user_message" then opening(st, p.message)
+    elseif p.type == "item_completed" and type(p.item) == "table" and p.item.type == "UserMessage" then
+      opening(st, content_text(p.item.content))
     end
   end
 end
+M.codex_absorb = codex_absorb
 
 function M.claude_topic(path)
   local st = follow(path, claude_absorb)
-  if not st then return nil end
-  return st.custom or st.ai or st.opening
+  return st and (st.custom or st.ai or st.opening)
 end
 
 function M.pi_topic(path)
   local st = follow(path, pi_absorb)
-  if not st then return nil end
-  if st.name and st.name ~= "" then return st.name end
-  return st.opening
+  return st and (trim(st.name) ~= "" and st.name or st.opening)
 end
+
+local HOME = os.getenv("HOME") or ""
+M.HOME = HOME
 
 local function claude_slug(cwd) return (tostring(cwd or ""):gsub("[^%w]", "-")) end
 local function pi_slug(cwd)
-  local path = tostring(cwd or ""):gsub("^[/\\]", ""):gsub("[/\\:]", "-")
-  return "--" .. path .. "--"
+  return "--" .. tostring(cwd or ""):gsub("^[/\\]", ""):gsub("[/\\:]", "-") .. "--"
 end
 
 local function list_dir(dir, suffix)
@@ -490,12 +449,10 @@ local function list_dir(dir, suffix)
 end
 
 local OS
-
 local function mtimes(paths)
   local out = {}
   if #paths == 0 then return out end
-  local argv = { "stat", "-f", "%m %N" }
-  if OS ~= "Darwin" then argv = { "stat", "-c", "%Y %n" } end
+  local argv = OS ~= "Darwin" and { "stat", "-c", "%Y %n" } or { "stat", "-f", "%m %N" }
   for _, p in ipairs(paths) do argv[#argv + 1] = p end
   for _, line in ipairs(lines(stdout_of(argv))) do
     local t, path = line:match("^(%d+) (.+)$")
@@ -530,8 +487,7 @@ local function codex_query(where, limit)
       if basename(db):match("^state_%d+%.sqlite$") then
         local r = rex.exec({ "sqlite3", "-readonly", "-json", db,
           "select id, name, title, first_user_message, cwd, rollout_path, updated_at_ms " ..
-          "from threads where " .. where .. " order by updated_at_ms desc limit " .. (limit or 1) },
-          { timeout = 5 })
+          "from threads where " .. where .. " order by updated_at_ms desc limit " .. limit }, { timeout = 5 })
         for _, row in ipairs(list(r and r.ok and decode(r.stdout))) do rows[#rows + 1] = row end
       end
     end
@@ -552,14 +508,13 @@ local function codex_index_name(id)
 end
 
 local function codex_topic(id)
-  local row = codex_query("id = " .. sql_quote(id))[1]
-  local name = (row and trim(row.name)) or ""
-  if name == "" then name = codex_index_name(id) or "" end
+  local row = codex_query("id = " .. sql_quote(id), 1)[1]
+  local name = (row and trim(row.name)) or codex_index_name(id) or ""
   if name ~= "" then return name end
   if not row then return nil end
   if trim(row.first_user_message) ~= "" then return row.first_user_message end
   if row.rollout_path and row.rollout_path ~= "" then
-    local st = follow(row.rollout_path, M.codex_absorb)
+    local st = follow(row.rollout_path, codex_absorb)
     if st and st.opening then return st.opening end
   end
   if trim(row.title) ~= "" then return row.title end
@@ -635,10 +590,9 @@ end
 
 function M.describe(proc, ps)
   local chain = chain_of(proc)
-  if #chain == 0 then return nil end
   for _, p in ipairs(chain) do
     local info = ps[p.pid] or {}
-    local argv = split_words(info.args)
+    local argv = words(info.args)
     if #argv == 0 and p.argv0 then argv = { p.argv0 } end
     -- pi runs as node; only argv0 says it is pi.
     local app = agent_of(p.name, argv) or agent_of(p.argv0, argv)
@@ -647,15 +601,14 @@ function M.describe(proc, ps)
       return { app = app, pid = p.pid, cwd = p.cwd, age = info.age or 0, id = argv_session(app, argv) }
     end
   end
-  local cwd = chain[1].cwd or chain[#chain].cwd
+  local cwd = chain[1] and (chain[1].cwd or chain[#chain].cwd)
   return cwd and { cwd = cwd } or nil
 end
 
 -- Home and the root say nothing about the work.
 local function dir_label(cwd)
-  if not cwd or cwd == "" then return nil end
-  cwd = cwd:gsub("/+$", "")
-  if cwd == "" or cwd == HOME then return nil end
+  cwd = tostring(cwd or ""):gsub("/+$", "")
+  if cwd == "" or cwd == HOME or cwd == "/" then return nil end
   return basename(cwd)
 end
 
@@ -663,65 +616,51 @@ function M.name_for(pane, topic)
   if not pane then return "" end
   local dir = dir_label(pane.cwd)
   if not dir and not topic then return "" end
-  local branch = dir and branch_label(git(pane.cwd), dir) or nil
-  return compose(dir, branch, topic)
+  return compose(dir, dir and branch_label(git(pane.cwd), dir) or nil, topic)
 end
 
--- What to do with a tab's label. current is its label now, default the one
--- Rex gives an unnamed tab, owned the label this tool last set on it, and
--- desired the name it should carry ("" for Rex's default).
---
+-- What to do with a tab's label, given its label now, Rex's default, the
+-- label this tool last set, and the name it should carry ("" for the default):
 --   manual  the label is someone else's: leave it, and forget it was ours
---   keep    the label is already right
---   set     rename the tab to desired
---   reset   clear the label so Rex shows its default
+--   keep / set / reset  already right / rename / clear to Rex's default
 function M.decide(current, default, owned, desired)
   local ours = current == default or (owned ~= nil and current == owned)
   if not ours and current ~= desired then return "manual" end
-  if desired == "" then
-    if current == default then return "keep" end
-    return "reset"
-  end
-  if current == desired then return "keep" end
-  return "set"
+  if desired == "" then return current == default and "keep" or "reset" end
+  return current == desired and "keep" or "set"
 end
 
 local STATE_DIR = args.state_dir or (HOME .. "/Library/Application Support/rex-auto-title")
 local STATE_FILE = STATE_DIR .. "/state.json"
-
 local state
 
 -- owned survives restarts so a label this tool set isn't taken for the user's.
 local function load_state()
   if state then return state end
-  local text = read_file(STATE_FILE)
-  local st = text and decode(text)
+  local st = decode(read_file(STATE_FILE) or "")
   st = type(st) == "table" and st or {}
-  state = { owned = type(st.owned) == "table" and st.owned or {},
-            bound = type(st.bound) == "table" and st.bound or {},
-            retired = type(st.retired) == "table" and st.retired or {} }
+  local function table_or_empty(t) return type(t) == "table" and t or {} end
+  state = { owned = table_or_empty(st.owned), bound = table_or_empty(st.bound), retired = table_or_empty(st.retired) }
   return state
 end
 
 local function save_state()
   rex.exec({ "mkdir", "-p", STATE_DIR })
-  local snapshot = { version = M.VERSION, owned = state.owned, bound = state.bound, retired = state.retired }
-  local text = rex.json.encode(snapshot, { indent = true }) .. "\n"
-  if text ~= state.saved then
-    -- Write then rename, so a crash never leaves half a file that reads as no state.
-    local f = io.open(STATE_FILE .. ".tmp", "wb")
-    if not f then return end
-    f:write(text)
-    f:close()
-    os.rename(STATE_FILE .. ".tmp", STATE_FILE)
-    state.saved = text
-  end
+  local text = rex.json.encode({ version = M.VERSION, owned = state.owned, bound = state.bound,
+                                 retired = state.retired }, { indent = true }) .. "\n"
+  if text == state.saved then return end
+  -- Write then rename, so a crash never leaves half a file that reads as no state.
+  local f = io.open(STATE_FILE .. ".tmp", "wb")
+  if not f then return end
+  f:write(text)
+  f:close()
+  os.rename(STATE_FILE .. ".tmp", STATE_FILE)
+  state.saved = text
 end
 
 local function collect()
-  local listing = rex.call("session.list") or {}
   local tabs, pids = {}, {}
-  for _, s in ipairs(list(listing.sessions)) do
+  for _, s in ipairs(list((rex.call("session.list") or {}).sessions)) do
     rex.session.attach{ session_id = s.session_id }
     local view = rex.session.view{ session_id = s.session_id }
     for _, w in ipairs(list(view and view.windows)) do
@@ -767,8 +706,7 @@ local SLACK = 5
 
 function M.plan(tabs, ps, now, state, sources)
   sources = sources or M.SOURCES
-  state.bound = state.bound or {}
-  state.retired = state.retired or {}
+  state.bound, state.retired = state.bound or {}, state.retired or {}
   local retired = {}
   for _, key in ipairs(state.retired) do retired[key] = true end
   local function retire(key)
@@ -790,8 +728,8 @@ function M.plan(tabs, ps, now, state, sources)
   for _, tab in ipairs(tabs) do
     open[tab.block_id] = true
     for _, id in ipairs(list(tab.blocks)) do open[id] = true end
-    tab.pane = tab.proc and M.describe(tab.proc, ps) or nil
-    local p = tab.pane
+    local p = tab.proc and M.describe(tab.proc, ps) or nil
+    tab.pane = p
     local b = state.bound[tab.block_id]
     if b and p and not (b.pid == p.pid and b.app == p.app) then release(tab.block_id) b = nil end
     if p and p.app then
@@ -799,9 +737,9 @@ function M.plan(tabs, ps, now, state, sources)
       if b then p.key, p.via = b.key, "kept" end
       local named = sources.named(p)
       if named then p.key, p.via = named, "named" end
-      local gk = p.app .. "\0" .. tostring(p.cwd)
-      groups[gk] = groups[gk] or { app = p.app, cwd = p.cwd, panes = {} }
-      table.insert(groups[gk].panes, { block_id = tab.block_id, pane = p })
+      local g = p.app .. "\0" .. tostring(p.cwd)
+      groups[g] = groups[g] or { app = p.app, cwd = p.cwd, panes = {} }
+      table.insert(groups[g].panes, { block_id = tab.block_id, pane = p })
     end
   end
   for block_id in pairs(state.bound) do
@@ -845,8 +783,7 @@ function M.plan(tabs, ps, now, state, sources)
       end
     end
     for _, e in ipairs(g.panes) do
-      local p = e.pane
-      if p.key then state.bound[e.block_id] = { pid = p.pid, app = p.app, key = p.key } end
+      if e.pane.key then state.bound[e.block_id] = { pid = e.pane.pid, app = e.pane.app, key = e.pane.key } end
     end
   end
 
@@ -875,9 +812,9 @@ function M.pass(apply)
       if action == "manual" then
         owned[tab.window_id] = nil
       elseif apply and (action == "set" or action == "reset") then
-        local label = action == "set" and tab.desired or ""
         local ok, err = rex.session.set_window_label{ session_id = tab.session_id,
-                                                      window_id = tab.window_id, label = label }
+                                                      window_id = tab.window_id,
+                                                      label = action == "set" and tab.desired or "" }
         if ok then
           owned[tab.window_id] = action == "set" and tab.desired or nil
           log(string.format("%s %s: %s -> %s", tostring(tab.session), tab.window_id:sub(-8), tab.label,
@@ -927,11 +864,10 @@ end
 
 if REX_AUTO_TITLE_LIB then return M end
 
-OS = stdout_of({ "uname", "-s" }):gsub("%s+$", "")
+OS = trim(stdout_of({ "uname", "-s" }))
 local mode = args.mode or "watch"
 if mode == "watch" then return watch() end
 if mode == "once" then M.pass(true) return end
 if mode == "dry_run" then return dry_run() end
 if mode == "version" then print("rex-auto-title " .. M.VERSION) return end
 error("unknown mode " .. tostring(mode) .. "; use watch, once, dry_run, or version", 0)
-

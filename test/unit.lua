@@ -1,22 +1,19 @@
--- Unit tests for auto_title.lua, by behavior: the two state machines (what
--- happens to a label, how a tab finds its conversation), then the name a tab
--- gets, what each agent's conversation is called, and which agent a tab runs.
---
---   rex do test/unit.lua            (from the repository root)
-
+-- Unit tests for auto_title.lua by behavior.  rex do test/unit.lua
 REX_AUTO_TITLE_LIB = true
-local here = (debug.getinfo(1, "S").source:match("^@(.*)/test/[^/]*$")) or "."
-local M = dofile(here .. "/auto_title.lua")
+local M = dofile((debug.getinfo(1, "S").source:match("^@(.*)/test/[^/]*$") or ".") .. "/auto_title.lua")
 
 local passed, failed = 0, 0
-local function show(v) return type(v) == "table" and rex.json.encode(v) or tostring(v) end
 local function check(name, got, want)
-  if show(got) == show(want) then
+  local shown = type(got) == "table" and rex.json.encode(got) or tostring(got)
+  if shown == (type(want) == "table" and rex.json.encode(want) or tostring(want)) then
     passed = passed + 1
   else
     failed = failed + 1
-    print("FAIL " .. name .. "\n  got:  " .. show(got) .. "\n  want: " .. show(want))
+    print("FAIL " .. name .. "\n  got:  " .. shown .. "\n  want: " .. tostring(want))
   end
+end
+local function each(prefix, cases, run)
+  for _, c in ipairs(cases) do check(prefix .. c[1], run(c), c[#c]) end
 end
 
 local T = os.tmpname()
@@ -36,38 +33,31 @@ local function json(v) return rex.json.encode(v) .. "\n" end
 -- Running claudes are looked up here, never in the real ~/.claude/sessions.
 M.CLAUDE_SESSIONS = T .. "/sessions"
 
----------------------------------------------------------------------------
--- State machine 1: what happens to a tab's label.
--- current label x who set it x what it should be -> set | keep | reset | manual
-
+-- State machine 1: label x who set it x desired -> set | keep | reset | manual
 local D, OURS = "Window 1234abcd", "proj - fix login"
 check("Rex's default label is Window + the window ID's last 8",
   M.default_label("window:01a1-cd47-75c8-af82-1234abcd"), D)
-for _, c in ipairs({
-  -- name                                        current  owned  desired         want
-  { "unnamed tab gets a name",                    D,      nil,   "proj",         "set" },
-  { "unnamed tab with nothing to say stays",      D,      nil,   "",             "keep" },
-  { "our label, still right",                     OURS,   OURS,  OURS,           "keep" },
-  { "our label follows the work",                 OURS,   OURS,  "proj - next",  "set" },
-  { "our label, nothing left to say: reset",      OURS,   OURS,  "",             "reset" },
-  { "user's label is left alone",                 "mine", OURS,  "proj",         "manual" },
-  { "user's label on a tab we never named",       "mine", nil,   "proj",         "manual" },
-  { "user's label with nothing to say",           "mine", nil,   "",             "manual" },
-  { "a label equal to what we'd set is fine",     "proj", nil,   "proj",         "keep" },
-  { "cleared by the user: handed back",           D,      "old", "proj",         "set" },
-}) do
-  check("label: " .. c[1], M.decide(c[2], D, c[3], c[4]), c[5])
-end
+each("label: ", {
+  -- { name, current label, owned label, desired name, want action }
+  { "unnamed tab gets a name",                 D,    nil,  "proj",        "set" },
+  { "unnamed tab with nothing to say stays",   D,    nil,  "",            "keep" },
+  { "our label, still right",                  OURS, OURS, OURS,          "keep" },
+  { "our label follows the work",              OURS, OURS, "proj - next", "set" },
+  { "our label, nothing left to say: reset",   OURS, OURS, "",            "reset" },
+  { "user's label is left alone",              "mine", OURS, "proj",      "manual" },
+  { "user's label on a tab we never named",    "mine", nil,  "proj",      "manual" },
+  { "user's label with nothing to say",        "mine", nil,  "",          "manual" },
+  { "a label equal to what we'd set is fine",  "proj", nil,  "proj",      "keep" },
+  { "cleared by the user: handed back",        D,    "old",  "proj",      "set" },
+}, function(c) return M.decide(c[2], D, c[3], c[4]) end)
 
----------------------------------------------------------------------------
--- State machine 2: how an agent tab comes by its conversation (pane.via).
--- A fake world of conversations stands in for the agents' files.
-
+-- State machine 2: how a tab comes by its conversation (pane.via), over a fake
+-- world of conversations standing in for the agents' files.
 local world = {}
 local function convo(app, cwd, key, t, topic)
-  local k = app .. "\0" .. cwd
-  world[k] = world[k] or {}
-  table.insert(world[k], { key = key, t = t, topic = topic })
+  local w = world[app .. "\0" .. cwd] or {}
+  world[app .. "\0" .. cwd] = w
+  table.insert(w, { key = key, t = t, topic = topic })
 end
 local sources = {
   candidates = function(app, cwd, since)
@@ -207,10 +197,7 @@ check("a shell is named after its folder; a tab without a terminal is left alone
   seen(plan(1000, {}, tab("K", 71, "zsh", "/w/f"), { window_id = "window:L", block_id = "block:L" })),
   { { "-", "f" }, { "-", "nil" } })
 
-
----------------------------------------------------------------------------
 -- The name a tab gets: "<dir> - <branch> - <topic>"
-
 local function repo(dir, head, default)
   write(dir .. "/.git/HEAD", head .. "\n")
   if default then write(dir .. "/.git/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/" .. default .. "\n") end
@@ -220,9 +207,9 @@ local function name(cwd, topic) return M.name_for({ cwd = cwd }, topic) end
 local function on(branch, default) return repo(T .. "/b/repo", "ref: refs/heads/" .. branch, default) end
 
 check("folder, branch, and topic", name(on("feat/login", "main"), "fix"), "repo - feat/login - fix")
-check("a subfolder of a repo shows the subfolder and the repo's branch",
-  name((function() local r = on("feat/login", "main"); rex.exec({ "mkdir", "-p", r .. "/src" }); return r .. "/src" end)()),
-  "src - feat/login")
+local sub = on("feat/login", "main") .. "/src"
+rex.exec({ "mkdir", "-p", sub })
+check("a subfolder of a repo shows the subfolder and the repo's branch", name(sub), "src - feat/login")
 check("the default branch is left out", name(on("develop", "develop")), "repo")
 check("without a default, main is left out", name(repo(T .. "/nodef/repo", "ref: refs/heads/main")), "repo")
 check("main is shown when the default is another branch", name(on("main", "develop")), "repo - main")
@@ -234,16 +221,15 @@ write(T .. "/b/repo/.git/worktrees/wt/HEAD", "ref: refs/heads/main\n")
 write(T .. "/b/repo/.git/worktrees/wt/commondir", "../..\n")
 on("x", "main")
 check("a worktree reads its own branch and the repo's default", name(T .. "/wt"), "wt")
-for _, c in ipairs({
-  { "a long branch keeps its issue key",            "bugfix-asa-cpanel-uapi-mc-13675", "MC-13675" },
-  { "an issue key after a slash",                   "feature/MC-13200-oauth-scopes",  "MC-13200" },
-  { "utf-8 is not an issue key",                    "fix-utf-8-decoding-everywhere",  "fix-utf-8" },
-  { "a long branch keeps the part after a slash",   "feature/oauth-scopes-and-more",  "oauth-scopes" },
-  { "a long branch is cut at a word",               "fix-login-page-styles",          "fix-login" },
-  { "a lone first word reads as a namespace",       "improve-login-performance",      "login" },
-}) do
-  check("branch: " .. c[1], name(on(c[2], "main")), "repo - " .. c[3])
-end
+each("branch: ", {
+  -- { name, branch, want }
+  { "a long branch keeps its issue key",          "bugfix-asa-cpanel-uapi-mc-13675", "repo - MC-13675" },
+  { "an issue key after a slash",                 "feature/MC-13200-oauth-scopes",  "repo - MC-13200" },
+  { "utf-8 is not an issue key",                  "fix-utf-8-decoding-everywhere",  "repo - fix-utf-8" },
+  { "a long branch keeps the part after a slash", "feature/oauth-scopes-and-more",  "repo - oauth-scopes" },
+  { "a long branch is cut at a word",             "fix-login-page-styles",          "repo - fix-login" },
+  { "a lone first word reads as a namespace",     "improve-login-performance",      "repo - login" },
+}, function(c) return name(on(c[2], "main")) end)
 check("home folder with nothing to say: Rex's default", name(M.HOME), "")
 check("home folder with a topic: just the topic", name(M.HOME, "fix"), "fix")
 check("the root folder says nothing", name("/"), "")
@@ -258,33 +244,31 @@ check("too long: the topic is cut last", name(T .. "/b", string.rep("x", 60)), "
 check("too long: CJK counts as two columns", name(T .. "/b", string.rep("中", 40)), "b - " .. string.rep("中", 22) .. "…")
 check("too long: emoji count as two columns", name(T .. "/b", string.rep("🚀", 40)), "b - " .. string.rep("🚀", 22) .. "…")
 
----------------------------------------------------------------------------
 -- What a conversation is about: cleaning its text for a tab
-
-for _, c in ipairs({
+each("topic: ", {
+  -- { name, text, want }
   { "its first line",                       "fix login\nmore detail",                      "fix login" },
-  { "blank lines skipped",                  "\n\n  fix it  \n",                             "fix it" },
+  { "blank lines skipped",                  "\n\n  fix it  \n",                            "fix it" },
   { "absolute paths dropped",               "/tmp/handoff.md 明确一下要做的测评",           "明确一下要做的测评" },
   { "URLs dropped",                         "https://github.com/x/y 评估下怎么启动",        "评估下怎么启动" },
-  { "home paths dropped",                   "read ~/notes/a.md now",                        "read now" },
-  { "relative paths kept",                  "fix src/auth.ts",                              "fix src/auth.ts" },
-  { "a lone path becomes its file",         "/tmp/cvm-bench-swebench-handoff.md",           "cvm-bench-swebench-handoff.md" },
-  { "a lone URL becomes its last part",     "https://github.com/kvcache-ai/AgentENV",       "AgentENV" },
-  { "repeated separators folded",           "a - - - b",                                    "a - b" },
-  { "dangling separators trimmed",          "- fix -",                                      "fix" },
+  { "home paths dropped",                   "read ~/notes/a.md now",                       "read now" },
+  { "relative paths kept",                  "fix src/auth.ts",                             "fix src/auth.ts" },
+  { "a lone path becomes its file",         "/tmp/cvm-bench-swebench-handoff.md",          "cvm-bench-swebench-handoff.md" },
+  { "a lone URL becomes its last part",     "https://github.com/kvcache-ai/AgentENV",      "AgentENV" },
+  { "repeated separators folded",           "a - - - b",                                   "a - b" },
+  { "dangling separators trimmed",          "- fix -",                                     "fix" },
   { "markup blocks dropped",                "<system-reminder>ignore</system-reminder>real question", "real question" },
   { "a slash command and its arguments",    "<command-name>/review</command-name><command-args>spec.md\nmore</command-args>", "review spec.md" },
   { "a slash command alone",                "<command-name>/clear</command-name><command-args></command-args>", "clear" },
-  { "terminal escapes stripped",            "\27[31mred\27[0m \27]0;title\7ok",             "red ok" },
-  { "controls and odd spaces folded",       "a\tb c\194\160d",                              "a b c d" },
-  { "invisible marks removed",              "a\226\128\139b\226\128\174c\239\187\191",      "abc" },
-}) do
-  check("topic: " .. c[1], M.topic(c[2]), c[3])
-end
+  { "terminal escapes stripped",            "\27[31mred\27[0m \27]0;title\7ok",            "red ok" },
+  { "controls and odd spaces folded",       "a\tb c\194\160d",                             "a b c d" },
+  { "a paste is dropped, the words around it stay", "<pasted_content id=ab12>log\nlines</pasted_content>\nwhy does it fail", "why does it fail" },
+  { "a paste alone gives its first line",   "<pasted_content id=ab12>\nbuild failed\nmore</pasted_content>", "build failed" },
+  { "a paste cut by the cap",               "fix this <pasted_content id=ab12>" .. string.rep("x", 5000), "fix this" },
+  { "invisible marks removed",              "a\226\128\139b\226\128\174c\239\187\191",     "abc" },
+}, function(c) return M.topic(c[2]) end)
 
----------------------------------------------------------------------------
 -- What each agent's conversation is called, read from its own files
-
 local claude = T .. "/claude.jsonl"
 write(claude, json({ type = "user", origin = { kind = "task-notification" }, message = { content = "not this" } })
   .. json({ type = "user", origin = { kind = "human" }, message = { content = {
@@ -326,15 +310,14 @@ local rollout_old = T .. "/rollout-old.jsonl"
 write(rollout_old, json({ type = "event_msg", payload = { type = "user_message", message = "old style prompt" } }))
 check("codex: the first prompt from an older rollout", M.follow(rollout_old, M.codex_absorb).opening, "old style prompt")
 
----------------------------------------------------------------------------
 -- Which agent a tab runs, and the conversation its command line names
-
 local function agent(name, cmdline, argv0)
   local d = M.describe({ foreground = { pid = 1, name = name, argv0 = argv0, cwd = "/w" } },
     { [1] = cmdline and { age = 9, args = cmdline } or nil })
   return d and { d.app, d.id }
 end
-for _, c in ipairs({
+each("agent: ", {
+  -- { name, program name, ps command line, argv0, want }
   { "codex by name",                     "codex",  "codex --yolo",                                  nil,  { "codex" } },
   { "claude by name",                    "claude", "claude",                                        nil,  { "claude" } },
   { "pi, running as node with argv0 pi", "node",   nil,                                             "pi", { "pi" } },
@@ -349,9 +332,7 @@ for _, c in ipairs({
   { "claude --session-id=ID",            "claude", "claude --session-id=" .. ID,                    nil,  { "claude", ID } },
   { "pi --session ID",                   "pi",     "pi --session 01a1e244",                         nil,  { "pi", "01a1e244" } },
   { "pi --session=PATH",                 "pi",     "pi --session=/a/b.jsonl",                       nil,  { "pi", "/a/b.jsonl" } },
-}) do
-  check("agent: " .. c[1], agent(c[2], c[3], c[4]), c[5])
-end
+}, function(c) return agent(c[2], c[3], c[4]) end)
 check("agent: a login shell is skipped for the program under it",
   M.describe({ foreground = { pid = 3, name = "claude", cwd = "/w" },
                ancestors = { { pid = 1, name = "login" } } }, { [3] = { age = 9, args = "claude" } }).app, "claude")
@@ -360,9 +341,7 @@ check("agent: age comes from ps elapsed time",
              M.parse_ps(" 3 1-02:03:04 codex\n")).age, 93784)
 check("agent: no process, nothing to describe", M.describe({}, {}), nil)
 
----------------------------------------------------------------------------
 -- The conversation a running claude is on, from ~/.claude/sessions/<pid>.json
-
 local LIVE = "c40eb2ba-09ae-47d0-b5d6-9a1fbb77565f"
 write(M.CLAUDE_SESSIONS .. "/4242.json", json({ pid = 4242, sessionId = LIVE, cwd = "/w/live" }))
 local function claude_named(pid, cmdline_id)

@@ -1,12 +1,9 @@
-#!/bin/sh
-# Remove rex-auto-title: stop its service and delete its files.
-# Tab names it already set stay until you or Rex change them.
-#
-#   curl -fsSL https://raw.githubusercontent.com/Ziy1-Tan/rex-auto-title/main/uninstall.sh | sh
+# Remove rex-auto-title: stop its login service and delete the script, state,
+# and launch agent or systemd unit.
+set -eu
 set -eu
 
-os=$(uname -s)
-if [ "$os" = Darwin ]; then
+if [ "$(uname -s)" = Darwin ]; then
   data="$HOME/Library/Application Support/rex-auto-title"
   label=io.github.ziy1-tan.rex-auto-title
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
